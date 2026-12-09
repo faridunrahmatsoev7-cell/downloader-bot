@@ -3,6 +3,7 @@ import os
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiohttp import web
 import yt_dlp
 
 TOKEN = os.getenv("TOKEN")
@@ -94,9 +95,22 @@ async def download_video(callback: types.CallbackQuery):
         await callback.message.answer_video(video=types.FSInputFile(filename), caption=f"Готово! 🎬 Качество: {quality}")
         os.remove(filename)
     except Exception as e:
-        await callback.message.answer(f"Не получилось 😔\nПопробуй другое качество.")
+        await callback.message.answer(f"Не получилось 😔\nПопробуй другое качество.\nОшибка: {e}")
+
+async def handle(request):
+    return web.Response(text="Bot is alive!")
 
 async def main():
+    # Маленький веб-сервер для Render Web Service (бесплатный)
+    app = web.Application()
+    app.router.add_get("/", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", 10000))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    print(f"Web server started on port {port}")
+
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
