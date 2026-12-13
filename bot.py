@@ -6,6 +6,7 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import yt_dlp
+from shazamio import Shazam
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile, ReplyKeyboardMarkup, KeyboardButton
@@ -102,7 +103,7 @@ def download_video_from_link(url: str):
             return f"{folder}/{f}", title
     return None, title
 
-# --- ИСПРАВЛЕННЫЙ ПОИСК ПОЛНОЙ МУЗЫКИ ---
+# --- ПОИСК ПОЛНОЙ МУЗЫКИ ---
 def clean_song_name(title: str):
     title = re.sub(r'[^\w\s\-]', ' ', title)
     title = title.replace('Video by', '').replace('TikTok', '').replace('video', '')
@@ -206,32 +207,52 @@ async def send_music(callback: types.CallbackQuery):
         await callback.message.answer(f"Не смог найти музыку 😢\nОшибка: {e}")
     await callback.answer()
 
+# --- SHAZAM: СЛУШАЕТ МУЗЫКУ И ИЩЕТ ПОЛНУЮ ---
 @dp.callback_query(F.data.startswith("full:"))
 async def find_full(callback: types.CallbackQuery):
     link_id = callback.data.split("full:", 1)[1]
+    url = video_urls.get(link_id)
     title = music_titles.get(link_id, "музыка")
-    if title.startswith("http"):
-        try:
-            with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
-                info = ydl.extract_info(title, download=False)
-                title = info.get('title', 'музыка')
-        except:
-            title = "музыка"
-    await callback.message.answer(f"Ищу полную версию...\n🎵 {title} ⏳")
+    await callback.message.answer("Слушаю музыку как Shazam... 🎧🔍")
     try:
-        full_url, full_title, duration = search_full_music(title)
         folder = "downloads"
+        os.makedirs(folder, exist_ok=True)
         file_id = str(uuid.uuid4())[:8]
         out_path = f"{folder}/{file_id}.%(ext)s"
         ydl_opts = {'format': 'bestaudio/best','outtmpl': out_path,'noplaylist': True,'quiet': True,'postprocessors': [{'key': 'FFmpegExtractAudio','preferredcodec': 'mp3','preferredquality': '192'}]}
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([full_url])
+            ydl.download([url])
         file_path = f"{folder}/{file_id}.mp3"
-        mins = duration // 60 if duration else 0
-        secs = duration % 60 if duration else 0
-        await callback.message.answer_audio(audio=FSInputFile(file_path), title=full_title[:60], caption=f"✅ Вот полная версия!\n\n🎵 <b>{full_title}</b>\n⏱ Длительность: {mins}:{secs:02d}", parse_mode="HTML")
+
+        # Shazam слушает
+        shazam = Shazam()
+        result = await shazam.recognize(file_path)
+        song = result.get('track', {}).get('title', '')
+        artist = result.get('track', {}).get('subtitle', '')
+
         if os.path.exists(file_path):
             os.remove(file_path)
+
+        if song:
+            real_title = f"{artist} - {song}" if artist else song
+            await callback.message.answer(f"Нашёл по звуку! 🎉\n\n🎵 Это: <b>{real_title}</b>\n\nИщу полную версию...", parse_mode="HTML")
+            search_title = real_title
+        else:
+            await callback.message.answer("Shazam не узнал по звуку, ищу по названию из видео...")
+            search_title = title
+
+        full_url, full_title, duration = search_full_music(search_title)
+        file_id2 = str(uuid.uuid4())[:8]
+        out_path2 = f"{folder}/{file_id2}.%(ext)s"
+        ydl_opts2 = {'format': 'bestaudio/best','outtmpl': out_path2,'noplaylist': True,'quiet': True,'postprocessors': [{'key': 'FFmpegExtractAudio','preferredcodec': 'mp3','preferredquality': '192'}]}
+        with yt_dlp.YoutubeDL(ydl_opts2) as ydl:
+            ydl.download([full_url])
+        file_path2 = f"{folder}/{file_id2}.mp3"
+        mins = duration // 60 if duration else 0
+        secs = duration % 60 if duration else 0
+        await callback.message.answer_audio(audio=FSInputFile(file_path2), title=full_title[:60], caption=f"✅ Вот полная версия!\n\n🎵 <b>{full_title}</b>\n⏱ Длительность: {mins}:{secs:02d}", parse_mode="HTML")
+        if os.path.exists(file_path2):
+            os.remove(file_path2)
     except Exception as e:
         await callback.message.answer(f"Не нашёл полную версию 😢\n{e}")
     await callback.answer()
