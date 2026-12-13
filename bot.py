@@ -2,6 +2,7 @@ import asyncio
 import os
 import uuid
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import yt_dlp
@@ -20,7 +21,7 @@ music_titles = {}
 video_urls = {}
 USERS_FILE = "users.json"
 
-# --- ФАЛЬШИВЫЙ САЙТ ДЛЯ RENDER (чтобы Web Service не выключался) ---
+# --- ФАЛЬШИВЫЙ САЙТ ДЛЯ RENDER ---
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -101,13 +102,33 @@ def download_video_from_link(url: str):
             return f"{folder}/{f}", title
     return None, title
 
+# --- ИСПРАВЛЕННЫЙ ПОИСК ПОЛНОЙ МУЗЫКИ ---
+def clean_song_name(title: str):
+    title = re.sub(r'[^\w\s\-]', ' ', title)
+    title = title.replace('Video by', '').replace('TikTok', '').replace('video', '')
+    title = ' '.join(title.split())
+    return title
+
 def search_full_music(title: str):
     ydl_opts = {'format': 'bestaudio/best','noplaylist': True,'quiet': True,'no_warnings': True}
-    clean_title = title.replace('TikTok', '').replace('#', '').strip()
+    clean = clean_song_name(title)
+    queries = [
+        f"{clean} song",
+        f"{clean}",
+        f"{clean.split('-')[0]} song",
+    ]
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(f"ytsearch3:{clean_title} full song", download=False)
-        best = max(info['entries'], key=lambda x: x.get('duration', 0))
-        return best['webpage_url'], best['title'], best.get('duration', 0)
+        for q in queries:
+            try:
+                info = ydl.extract_info(f"ytsearch5:{q}", download=False)
+                entries = info.get('entries', [])
+                entries = [e for e in entries if e and e.get('duration')]
+                if entries:
+                    best = max(entries, key=lambda x: x.get('duration', 0))
+                    return best['webpage_url'], best['title'], best.get('duration', 0)
+            except:
+                continue
+    raise Exception("Не нашёл такую песню на YouTube. Попробуй другую музыку.")
 
 def get_admin_keyboard():
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="👥 Кто использовал бота")]], resize_keyboard=True)
@@ -212,7 +233,7 @@ async def find_full(callback: types.CallbackQuery):
         if os.path.exists(file_path):
             os.remove(file_path)
     except Exception as e:
-        await callback.message.answer(f"Не нашёл полную версию 😢\nОшибка: {e}")
+        await callback.message.answer(f"Не нашёл полную версию 😢\n{e}")
     await callback.answer()
 
 async def main():
