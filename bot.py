@@ -2,6 +2,8 @@ import asyncio
 import os
 import uuid
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import yt_dlp
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
@@ -9,6 +11,7 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFil
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+PORT = int(os.getenv("PORT", 10000))
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
@@ -16,6 +19,21 @@ dp = Dispatcher()
 music_titles = {}
 video_urls = {}
 USERS_FILE = "users.json"
+
+# --- ФАЛЬШИВЫЙ САЙТ ДЛЯ RENDER (чтобы Web Service не выключался) ---
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is alive!")
+    def log_message(self, *args):
+        pass
+
+def run_web_server():
+    server = HTTPServer(("0.0.0.0", PORT), Handler)
+    server.serve_forever()
+
+threading.Thread(target=run_web_server, daemon=True).start()
 
 def load_users():
     if os.path.exists(USERS_FILE):
@@ -123,12 +141,9 @@ async def handle_link(message: types.Message):
     user = message.from_user
     save_user(user)
     await notify_admin(f"🔗 Юзер кинул ссылку\n\n👤 {user.full_name} | @{user.username or 'нет ника'}\n🔗 {url}")
-
     link_id = str(uuid.uuid4())[:8]
     video_urls[link_id] = url
     music_titles[link_id] = url
-
-    # СНАЧАЛА ТОЛЬКО 2 КНОПКИ - Видео и Музыка
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎬 Скачать видео", callback_data=f"video:{link_id}")],
         [InlineKeyboardButton(text="🎵 Скачать музыку", callback_data=f"music:{link_id}")],
@@ -160,19 +175,10 @@ async def send_music(callback: types.CallbackQuery):
     try:
         file_path, title = download_audio_from_link(url)
         music_titles[link_id] = title
-
-        # Кнопка "Найти полную музыку" появляется ТОЛЬКО ПОСЛЕ музыки
         full_keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔍 Найти полную музыку", callback_data=f"full:{link_id}")],
         ])
-
-        await callback.message.answer_audio(
-            audio=FSInputFile(file_path),
-            title=title[:60],
-            caption=f"🎵 Вот твоя музыка:\n<b>{title}</b>",
-            parse_mode="HTML",
-            reply_markup=full_keyboard
-        )
+        await callback.message.answer_audio(audio=FSInputFile(file_path), title=title[:60], caption=f"🎵 Вот твоя музыка:\n<b>{title}</b>", parse_mode="HTML", reply_markup=full_keyboard)
         if os.path.exists(file_path):
             os.remove(file_path)
     except Exception as e:
