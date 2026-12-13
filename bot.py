@@ -1,116 +1,155 @@
 import asyncio
 import os
-from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import CommandStart
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from aiohttp import web
+import uuid
 import yt_dlp
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 
-TOKEN = os.getenv("TOKEN")
+# --- Токен берём из Render -> Environment -> BOT_TOKEN ---
+# В GitHub токен НЕ пишем!
+TOKEN = os.getenv("BOT_TOKEN")
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
-user_links = {}
 
-def main_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎬 Видео", callback_data="choose_video"),
-         InlineKeyboardButton(text="🎵 Музыка", callback_data="choose_music")]
-    ])
+# Храним названия музыки для кнопки
+music_titles = {}
 
-def quality_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="360p", callback_data="q_360"),
-         InlineKeyboardButton(text="480p", callback_data="q_480")],
-        [InlineKeyboardButton(text="720p HD", callback_data="q_720"),
-         InlineKeyboardButton(text="1080p Full HD", callback_data="q_1080")],
-        [InlineKeyboardButton(text="🔝 Лучшее качество", callback_data="q_best")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="back")]
-    ])
+def download_audio_from_link(url: str):
+    """Качает аудио с ЛЮБОЙ ссылки соц.сети"""
+    folder = "downloads"
+    os.makedirs(folder, exist_ok=True)
+    file_id = str(uuid.uuid4())[:8]
+    out_path = f"{folder}/{file_id}.%(ext)s"
 
-@dp.message(CommandStart())
+    ydl_opts = {
+        'format': 'bestaudio/best',
+        'outtmpl': out_path,
+        'noplaylist': True,
+        'quiet': True,
+        'no_warnings': True,
+        'postprocessors': [{
+            'key': 'FFmpegExtractAudio',
+            'preferredcodec': 'mp3',
+            'preferredquality': '192',
+        }],
+        'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        title = info.get('title', 'Музыка')
+        uploader = info.get('uploader', '')
+        if uploader and uploader not in title:
+            title = f"{uploader} - {title}"
+
+    file_path = f"{folder}/{file_id}.mp3"
+    return file_path, title
+
+def search_full_music(title: str):
+    """Ищет полную версию музыки на YouTube"""
+    ydl_opts = {
+        'format': 'bestaudio/best',
+        'noplaylist': True,
+        'quiet': True,
+        'no_warnings': True,
+    }
+    clean_title = title.replace('TikTok', '').replace('#', '').strip()
+    search_query = f"{clean_title} full song"
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(f"ytsearch3:{search_query}", download=False)
+        best = max(info['entries'], key=lambda x: x.get('duration', 0))
+        return best['webpage_url'], best['title'], best.get('duration', 0)
+
+@dp.message(Command("start"))
 async def start(message: types.Message):
     await message.answer(
-        "Привет! 👋\n\nЗдесь вы можете отправить ссылку от YouTube, TikTok, Instagram, Facebook — я скачаю.\n\nОтправьте ссылку и выберите: Видео или Музыка"
+        "Салом бро! 👋\n\n"
+        "Кидай мне ссылку с ЛЮБОЙ соц.сети:\n"
+        "TikTok • Instagram • YouTube • VK • Facebook\n\n"
+        "Я найду музыку и отправлю тебе 🎵\n"
+        "А внизу будет кнопка «Найти полную музыку»"
     )
 
 @dp.message(F.text.startswith("http"))
-async def get_link(message: types.Message):
-    user_links[message.from_user.id] = message.text.strip()
-    await message.answer("Ссылка получена ✅\n\nЧто скачать?", reply_markup=main_keyboard())
+async def handle_link(message: types.Message):
+    url = message.text.strip()
+    wait_msg = await message.answer("Ищу музыку... ⏳🎵")
 
-@dp.callback_query(F.data == "choose_video")
-async def choose_video(callback: types.CallbackQuery):
-    await callback.message.edit_text("Выберите качество видео 👇", reply_markup=quality_keyboard())
-    await callback.answer()
-
-@dp.callback_query(F.data == "back")
-async def back(callback: types.CallbackQuery):
-    await callback.message.edit_text("Что скачать?", reply_markup=main_keyboard())
-    await callback.answer()
-
-@dp.callback_query(F.data == "choose_music")
-async def download_music(callback: types.CallbackQuery):
-    url = user_links.get(callback.from_user.id)
-    if not url:
-        await callback.answer("Сначала отправьте ссылку!")
-        return
-    await callback.message.edit_text("Скачиваю музыку... 🎵 Подождите ⏳")
-    await callback.answer()
     try:
-        os.makedirs("downloads", exist_ok=True)
+        file_path, title = download_audio_from_link(url)
+
+        music_id = str(uuid.uuid4())[:8]
+        music_titles[music_id] = title
+
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔍 Найти полную музыку", callback_data=f"full:{music_id}")],
+        ])
+
+        await message.answer_audio(
+            audio=FSInputFile(file_path),
+            title=title[:60],
+            caption=f"🎵 Нашёл музыку:\n<b>{title}</b>\n\nНажми внизу, чтобы найти полную версию 👇",
+            parse_mode="HTML",
+            reply_markup=keyboard
+        )
+        await wait_msg.delete()
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+    except Exception as e:
+        await wait_msg.edit_text(f"Не смог найти музыку 😢\nПопробуй другую ссылку.\n\nОшибка: {e}")
+
+@dp.callback_query(F.data.startswith("full:"))
+async def find_full(callback: types.CallbackQuery):
+    music_id = callback.data.split("full:", 1)[1]
+    title = music_titles.get(music_id, "музыка")
+
+    await callback.message.answer(f"Ищу полную версию...\n🎵 {title} ⏳")
+
+    try:
+        full_url, full_title, duration = search_full_music(title)
+
+        folder = "downloads"
+        file_id = str(uuid.uuid4())[:8]
+        out_path = f"{folder}/{file_id}.%(ext)s"
+
         ydl_opts = {
             'format': 'bestaudio/best',
-            'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3'}],
-            'outtmpl': 'downloads/%(title)s.%(ext)s',
+            'outtmpl': out_path,
+            'noplaylist': True,
             'quiet': True,
+            'postprocessors': [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'mp3',
+                'preferredquality': '192',
+            }],
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            filename = ydl.prepare_filename(info).rsplit(".", 1)[0] + ".mp3"
-        await callback.message.answer_audio(audio=types.FSInputFile(filename), caption="Готово! 🎵 Ваша музыка")
-        os.remove(filename)
-    except Exception as e:
-        await callback.message.answer(f"Не получилось 😔\nПопробуйте другую ссылку.\nОшибка: {e}")
+            ydl.download([full_url])
 
-@dp.callback_query(F.data.startswith("q_"))
-async def download_video(callback: types.CallbackQuery):
-    url = user_links.get(callback.from_user.id)
-    quality = callback.data.replace("q_", "")
-    await callback.message.edit_text(f"Скачиваю видео в {quality}... 🎬 Подождите ⏳")
+        file_path = f"{folder}/{file_id}.mp3"
+        mins = duration // 60 if duration else 0
+        secs = duration % 60 if duration else 0
+
+        await callback.message.answer_audio(
+            audio=FSInputFile(file_path),
+            title=full_title[:60],
+            caption=f"✅ Вот полная версия!\n\n🎵 <b>{full_title}</b>\n⏱ Длительность: {mins}:{secs:02d}",
+            parse_mode="HTML"
+        )
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+    except Exception as e:
+        await callback.message.answer(f"Не нашёл полную версию 😢\nПопробуй другую музыку.\nОшибка: {e}")
+
     await callback.answer()
-    formats = {
-        "360": "best[height<=360]/best",
-        "480": "best[height<=480]/best",
-        "720": "best[height<=720]/best",
-        "1080": "best[height<=1080]/best",
-        "best": "best"
-    }
-    try:
-        os.makedirs("downloads", exist_ok=True)
-        ydl_opts = {'format': formats.get(quality, "best"), 'outtmpl': 'downloads/%(title)s.%(ext)s', 'quiet': True, 'merge_output_format': 'mp4'}
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            filename = ydl.prepare_filename(info)
-        await callback.message.answer_video(video=types.FSInputFile(filename), caption=f"Готово! 🎬 Качество: {quality}")
-        os.remove(filename)
-    except Exception as e:
-        await callback.message.answer(f"Не получилось 😔\nПопробуйте другое качество.\nОшибка: {e}")
-
-async def handle(request):
-    return web.Response(text="Bot is alive!")
 
 async def main():
-    # Маленький веб-сервер для Render Web Service (бесплатный)
-    app = web.Application()
-    app.router.add_get("/", handle)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    port = int(os.getenv("PORT", 10000))
-    site = web.TCPSite(runner, "0.0.0.0", port)
-    await site.start()
-    print(f"Web server started on port {port}")
-
+    print("Бот запущен! ✅")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
