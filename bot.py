@@ -103,7 +103,23 @@ def download_video_from_link(url: str):
             return f"{folder}/{f}", title
     return None, title
 
-# --- ПОИСК ПОЛНОЙ МУЗЫКИ ---
+# --- ТВОЯ ИДЕЯ: БЕРЁМ МУЗЫКУ ИЗ ИКОНКИ ВНИЗУ РИЛСА ---
+def get_instagram_music_name(url: str):
+    try:
+        with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True}) as ydl:
+            info = ydl.extract_info(url, download=False)
+            track = info.get('track') or info.get('alt_title') or info.get('music')
+            artist = info.get('artist') or info.get('uploader')
+            print(f"DEBUG INSTAGRAM: track={track}, artist={artist}, title={info.get('title')}")
+            if track and track.lower() not in ['original audio', 'original sound', 'original_audio']:
+                if artist and artist not in track:
+                    return f"{artist} - {track}"
+                return track
+            return None
+    except Exception as e:
+        print(f"Не смог взять музыку из Инсты: {e}")
+        return None
+
 def clean_song_name(title: str):
     title = re.sub(r'[^\w\s\-]', ' ', title)
     title = title.replace('Video by', '').replace('TikTok', '').replace('video', '')
@@ -207,41 +223,43 @@ async def send_music(callback: types.CallbackQuery):
         await callback.message.answer(f"Не смог найти музыку 😢\nОшибка: {e}")
     await callback.answer()
 
-# --- SHAZAM: СЛУШАЕТ МУЗЫКУ И ИЩЕТ ПОЛНУЮ ---
+# --- НАЙТИ ПОЛНУЮ: СНАЧАЛА ИНСТА -> ПОТОМ SHAZAM -> ПОТОМ YOUTUBE ---
 @dp.callback_query(F.data.startswith("full:"))
 async def find_full(callback: types.CallbackQuery):
     link_id = callback.data.split("full:", 1)[1]
     url = video_urls.get(link_id)
     title = music_titles.get(link_id, "музыка")
-    await callback.message.answer("Слушаю музыку как Shazam... 🎧🔍")
+    await callback.message.answer("Проверяю музыку из Инсты... 🎵🔍")
     try:
-        folder = "downloads"
-        os.makedirs(folder, exist_ok=True)
-        file_id = str(uuid.uuid4())[:8]
-        out_path = f"{folder}/{file_id}.%(ext)s"
-        ydl_opts = {'format': 'bestaudio/best','outtmpl': out_path,'noplaylist': True,'quiet': True,'postprocessors': [{'key': 'FFmpegExtractAudio','preferredcodec': 'mp3','preferredquality': '192'}]}
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
-        file_path = f"{folder}/{file_id}.mp3"
-
-        # Shazam слушает
-        shazam = Shazam()
-        result = await shazam.recognize(file_path)
-        song = result.get('track', {}).get('title', '')
-        artist = result.get('track', {}).get('subtitle', '')
-
-        if os.path.exists(file_path):
-            os.remove(file_path)
-
-        if song:
-            real_title = f"{artist} - {song}" if artist else song
-            await callback.message.answer(f"Нашёл по звуку! 🎉\n\n🎵 Это: <b>{real_title}</b>\n\nИщу полную версию...", parse_mode="HTML")
-            search_title = real_title
+        insta_music = get_instagram_music_name(url)
+        search_title = None
+        if insta_music:
+            await callback.message.answer(f"Нашёл музыку в Инсте! 🎉\n\n🎵 Это: <b>{insta_music}</b>\n\nИщу полную версию...", parse_mode="HTML")
+            search_title = insta_music
         else:
-            await callback.message.answer("Shazam не узнал по звуку, ищу по названию из видео...")
-            search_title = title
-
+            await callback.message.answer("В Инсте нет названия, слушаю как Shazam... 🎧")
+            folder = "downloads"
+            os.makedirs(folder, exist_ok=True)
+            file_id = str(uuid.uuid4())[:8]
+            out_path = f"{folder}/{file_id}.%(ext)s"
+            ydl_opts = {'format': 'bestaudio/best','outtmpl': out_path,'noplaylist': True,'quiet': True,'postprocessors': [{'key': 'FFmpegExtractAudio','preferredcodec': 'mp3','preferredquality': '192'}]}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([url])
+            file_path = f"{folder}/{file_id}.mp3"
+            shazam = Shazam()
+            result = await shazam.recognize(file_path)
+            song = result.get('track', {}).get('title', '')
+            artist = result.get('track', {}).get('subtitle', '')
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            if song:
+                search_title = f"{artist} - {song}" if artist else song
+                await callback.message.answer(f"Shazam узнал! 🎉\n\n🎵 Это: <b>{search_title}</b>", parse_mode="HTML")
+            else:
+                search_title = title
+                await callback.message.answer("Shazam не узнал, ищу по названию видео...")
         full_url, full_title, duration = search_full_music(search_title)
+        folder = "downloads"
         file_id2 = str(uuid.uuid4())[:8]
         out_path2 = f"{folder}/{file_id2}.%(ext)s"
         ydl_opts2 = {'format': 'bestaudio/best','outtmpl': out_path2,'noplaylist': True,'quiet': True,'postprocessors': [{'key': 'FFmpegExtractAudio','preferredcodec': 'mp3','preferredquality': '192'}]}
